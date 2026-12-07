@@ -27,6 +27,7 @@ function choose(id: string) {
         <section class="panel"><h2>演算历史</h2><div class="run-list">
           <button v-for="row in app.state.runs" :key="row.id" class="run-choice" :aria-pressed="run.id === row.id" @click="choose(row.id)">
             <strong>{{ row.scenario }}</strong><small>{{ rowTime(row.at) }} · {{ row.inputs.length }} 条输入</small>
+            <small>横向标尺：{{ row.scaleVersion === 'v2' ? '新尺 v2（右标线 101 mm）' : '原尺 v1（右标线 100 mm）' }}</small>
           </button>
         </div></section>
         <section class="panel">

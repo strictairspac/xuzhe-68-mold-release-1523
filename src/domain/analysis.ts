@@ -1,14 +1,28 @@
-import type { Finding, Item, Parameters, PlotPath, Result, Tone } from '../core/types'
+import type { Finding, HorizontalScaleVersion, Item, Parameters, PlotPath, PlotRuler, Result, Tone } from '../core/types'
+import { LEGACY_SCALE_VERSION, NEW_RIGHT_LINE_MM, OLD_RIGHT_LINE_MM, toScaleMm } from './scale'
 
 type Section = { item: Item; z: number; left: number; right: number }
 type Span = { start: Section; end: Section; worst: number; tone: Tone }
 const mm = (value: number) => `${Number(value.toFixed(2))} mm`
 const degree = (value: number) => `${Number(value.toFixed(2))}°`
+/** 左零线在原始量点坐标中的位置（新旧标尺共用同一条物理零线）。 */
+const ZERO_X = 0
 
-function outline(sections: Section[], spans: Span[]): Result['plot']['layout'] {
+/** 在原始量点单位下选一个合适的整刻度步长，使横向标尺约有 5–9 格。几何步长与标尺版本无关。 */
+function rulerStep(span: number) {
+  const target = span / 7 || 1
+  const base = 10 ** Math.floor(Math.log10(target))
+  for (const candidate of [1, 2, 5, 10]) {
+    if (candidate * base >= target) return candidate * base
+  }
+  return 10 * base
+}
+
+function outline(sections: Section[], spans: Span[], scaleVersion: HorizontalScaleVersion): Result['plot']['layout'] {
   if (!sections.length) return undefined
   const minimumX = Math.min(...sections.map(section => section.left))
-  const width = Math.max(...sections.map(section => section.right)) - minimumX
+  const maximumX = Math.max(...sections.map(section => section.right))
+  const width = maximumX - minimumX
   const base = Math.min(...sections.map(section => section.z))
   const top = Math.max(...sections.map(section => section.z))
   const y = (z: number) => top - z + 3
@@ -21,14 +35,28 @@ function outline(sections: Section[], spans: Span[]): Result['plot']['layout'] {
       paths.push({ points: [[span.start[side] - minimumX + 3, y(span.start.z)], [span.end[side] - minimumX + 3, y(span.end.z)]], tone: span.tone })
     }
   }
-  return { width: width + 6, height: top - base + 6, paths }
+  // 横向标尺只换读数、不换几何：刻度位置仍是原始量点坐标，标签按当前标尺版本换算。
+  const step = rulerStep(width)
+  const ticks = []
+  for (let stored = Math.ceil(minimumX / step) * step; stored <= maximumX + 1e-9; stored += step) {
+    ticks.push({ x: stored - minimumX + 3, stored, labelMm: toScaleMm(stored, scaleVersion) })
+  }
+  const ruler: PlotRuler = {
+    scaleVersion,
+    factor: toScaleMm(1, scaleVersion),
+    zeroX: ZERO_X - minimumX + 3,
+    zeroLabelMm: toScaleMm(ZERO_X, scaleVersion),
+    ticks,
+    rightLine: { oldMm: OLD_RIGHT_LINE_MM, newMm: NEW_RIGHT_LINE_MM },
+  }
+  return { width: width + 6, height: top - base + 6, paths, ruler }
 }
 
-export function evaluate(items: Item[], p: Parameters): Result {
+export function evaluate(items: Item[], p: Parameters, scaleVersion: HorizontalScaleVersion = LEGACY_SCALE_VERSION): Result {
   const towardsTop = p.direction === '向顶口'
   const tolerance = Number(p.tolerance)
   const minimumAngle = Number(p.minAngle)
-  const plot: Result['plot'] = { title: '量点平面轮廓和侧壁角', unit: '°', variant: 'line', marks: [] }
+  const plot: Result['plot'] = { title: '量点平面轮廓和侧壁角', unit: '°', variant: 'line', marks: [], scaleVersion }
   if (!(Number.isFinite(tolerance + minimumAngle) && tolerance >= 0 && minimumAngle >= 0 && minimumAngle < 90)) {
     return { headline: '请复核脱模参数', summary: '允许偏差不得为负，侧壁角目标须介于 0 和 90° 之间，且不能等于 90°。', metrics: [], findings: [], plot }
   }
@@ -48,7 +76,7 @@ export function evaluate(items: Item[], p: Parameters): Result {
     return {
       headline: malformed.length ? '请先修正截面量点' : '至少需要两道有效截面',
       summary: '以同一参考轴录入不同高度的轮廓左右缘，再选择拔模方向。',
-      metrics: [], findings: malformed, plot: malformed.length ? plot : { ...plot, layout: outline(sections, []) },
+      metrics: [], findings: malformed, plot: malformed.length ? plot : { ...plot, layout: outline(sections, [], scaleVersion) },
     }
   }
 
@@ -95,7 +123,7 @@ export function evaluate(items: Item[], p: Parameters): Result {
     plot: {
       ...plot,
       marks: spanRows.map(span => ({ label: span.end.item.name, value: span.worst, limit: minimumAngle })),
-      layout: outline(sections, spanRows),
+      layout: outline(sections, spanRows, scaleVersion),
     },
   }
 }
